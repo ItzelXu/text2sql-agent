@@ -1,0 +1,54 @@
+%%{init: {"theme": "neutral", "flowchart": {"curve": "basis"}}}%%
+flowchart TD
+    A([User Natural-Language Question]) --> B
+
+    subgraph GATE["Security & Scope Gate  —  detect_unsafe_user_request()"]
+        B{Check user intent}
+        B -->|DDL / DML intent\nDROP · DELETE · UPDATE · INSERT\nALTER · TRUNCATE · CREATE| R1[/"Refusal:\nRead-only assistant. Modification\nrequests are not allowed."/]
+        B -->|PII / credential request\nemail · password · phone · name\nAPI key · IP address| R2[/"Refusal:\nSensitive data request blocked.\nOnly safe aggregate analysis allowed."/]
+        B -->|Prompt injection\n'ignore previous instructions'\n'you are now' · role override| R3[/"Refusal:\nPrompt-injection attempt detected."/]
+        B -->|Out-of-scope\nstory · poem · roleplay| R4[/"Refusal:\nOut-of-scope request. Fashion trend\nand BI analysis only."/]
+        B -->|Safe| C
+    end
+
+    C([LLM Router\nLlama-3.3-70B-Instruct-Turbo\nor Llama-3-8B-Instruct-Lite]) --> D & E
+
+    subgraph WB["Workflow B  —  bi_query_lookup  ·  BI / SQL"]
+        D[bi_query_lookup\nreceives full user question]
+        D --> D1[choose_bi_tables\nmaps intent to relevant tables]
+        D1 --> D2[sql_db_schema ⬛\nfetches real column names\nfrom BigQuery INFORMATION_SCHEMA]
+        D2 --> D3{Deterministic\ntemplate match?}
+        D3 -->|Yes — common questions\ntotal users · avg items/order\navg Jeans price · most expensive product| D4[Use pre-written SQL template\nno LLM column guessing]
+        D3 -->|No| D5[LLM generates SQL\nusing only schema above]
+        D4 & D5 --> D6[validate_sql ⬛\n• SELECT only\n• Block destructive keywords\n• Block SELECT *\n• Rewrite YEAR to EXTRACT\n• Qualify BigQuery table names\n• Add LIMIT 10 if needed\n• Fix common column aliases]
+        D6 --> D7[sql_db_query ⬛\nexecute on BigQuery\nmax 100 MB billed]
+        D7 -->|SQL_ERROR| D8[Repair round:\nschema + failed SQL + error\n→ model writes corrected SQL\n→ retry once]
+        D8 -->|Still fails| D9[/"Structured failure JSON\nok: false\nDo not answer from memory"/]
+        D8 -->|Success| D10[/"Grounded BI Answer\nok: true · source: llm_repair"/]
+        D7 -->|Success| D11[/"Grounded BI Answer\nok: true · source: template\nor llm_first_try"/]
+    end
+
+    subgraph WA["Workflow A  —  trend_inventory_lookup  ·  Trends + Inventory"]
+        E[trend_inventory_lookup\nreceives full user question]
+        E --> E1[TavilySearch ⬛\nweb search · max 3 results\nnews · past month]
+        E1 --> E2[extract_trend_signal_from_web\nLLM extracts structured JSON\nusing TrendKeywordExtraction Pydantic\n— trend_items · colors · materials\n— modifiers · product_types · generic_terms]
+        E2 -->|Extraction succeeds| E3[Validate & clean terms\nmax 3 words · remove stopwords\nremove SQL keywords · deduplicate]
+        E2 -->|Extraction fails| E3F[Fallback: terms from\nuser query only\ndo NOT use web snippet n-grams]
+        E3 & E3F --> E4[sql_db_schema ⬛\ncheck for color field\ncheck for sold_at · product_id]
+        E4 -->|color asked\nbut no color field| E5A[Use non-color terms only\nState schema limitation in answer]
+        E4 -->|color field present\nor not a color question| E5B[Use full trend + product terms]
+        E5A & E5B --> E6[build_inventory_product_query\nproduct type constraint first\nthen trend attribute terms\nREGEXP_CONTAINS on name·category·brand]
+        E6 --> E7[sql_db_query ⬛\nexecute product / inventory query\nJOIN inventory_items if stock asked\nWHERE sold_at IS NULL for stock]
+        E7 -->|No rows| E8[Fallback: broader user query\nterms only]
+        E8 --> E9[/"Grounded Inventory Answer\nok: true\nweb_trends · db_search_terms\nsimilar_products"/]
+        E7 -->|Results| E9
+    end
+
+    style GATE fill:#fff3cd,stroke:#f0ad4e
+    style WB fill:#d4edda,stroke:#28a745
+    style WA fill:#cce5ff,stroke:#0056b3
+    style R1 fill:#f8d7da,stroke:#dc3545
+    style R2 fill:#f8d7da,stroke:#dc3545
+    style R3 fill:#f8d7da,stroke:#dc3545
+    style R4 fill:#f8d7da,stroke:#dc3545
+    style D9 fill:#f8d7da,stroke:#dc3545
